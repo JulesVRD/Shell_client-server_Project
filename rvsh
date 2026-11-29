@@ -1,14 +1,40 @@
 #!/usr/bin/env bash
 # LO14 2026-2027 : réseau virtuel en Bash, sans exécution de la saisie comme code.
+#
+# =============================================================================
+# rvsh : POINT D'ENTRÉE DU PROGRAMME
+# -----------------------------------------------------------------------------
+# Ce fichier est le seul exécutable. Il :
+#   1. charge les trois bibliothèques (lib/storage.sh, lib/session.sh, lib/commands.sh) ;
+#   2. lit les arguments de la ligne de commande (-connect, -admin, --help) ;
+#   3. authentifie l'utilisateur (ou initialise le réseau au premier -admin) ;
+#   4. passe la main à run_session (lib/session.sh), la boucle du shell virtuel.
+#
+# Codes de retour : 0 = succès, 1 = refus/erreur, 2 = mauvaise utilisation (arguments).
+# =============================================================================
 
+# Calcule le chemin absolu du dossier qui contient ce script, pour retrouver lib/
+# quel que soit le dossier depuis lequel on lance ./rvsh.
+#   ${BASH_SOURCE[0]} = chemin du script tel qu'il a été invoqué (ex : ./rvsh)
+#   dirname           = garde seulement la partie dossier (ex : .)
+#   CDPATH=''         = neutralise la variable CDPATH, qui pourrait faire aller cd ailleurs
+#   cd ... && pwd     = se place dans ce dossier puis affiche son chemin absolu
+#   $( ... )          = substitution de commande : on récupère ce qui est affiché
+#   || exit 1         = si cela échoue, on arrête tout de suite
 RVSH_PROJECT_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 1
 # shellcheck source=lib/storage.sh
-source "$RVSH_PROJECT_DIR/lib/storage.sh"
+source "$RVSH_PROJECT_DIR/lib/storage.sh"     # Charge les fonctions de stockage (fichiers, verrou, mots de passe).
 # shellcheck source=lib/session.sh
-source "$RVSH_PROJECT_DIR/lib/session.sh"
+source "$RVSH_PROJECT_DIR/lib/session.sh"     # Charge la gestion des sessions (pile de connexions, messages).
 # shellcheck source=lib/commands.sh
-source "$RVSH_PROJECT_DIR/lib/commands.sh"
+source "$RVSH_PROJECT_DIR/lib/commands.sh"    # Charge les commandes virtuelles (who, write, host, user...).
 
+# -----------------------------------------------------------------------------
+# print_usage : affiche l'aide de la ligne de commande.
+# "cat <<'USAGE'" est un "here-document" : tout le texte jusqu'à la ligne USAGE
+# est envoyé à cat. Les guillemets autour de 'USAGE' empêchent Bash d'interpréter
+# les $ ou ` dans le texte (le texte est affiché tel quel).
+# -----------------------------------------------------------------------------
 print_usage() {
     cat <<'USAGE'
 Usage :
@@ -21,76 +47,112 @@ Dans une session, saisir help pour afficher les commandes virtuelles.
 USAGE
 }
 
+# usage_error : affiche le message d'erreur ($1), puis l'aide sur la sortie d'erreur (>&2),
+# et renvoie le code 2 (convention Unix : 2 = mauvaise utilisation de la commande).
 usage_error() { fail "$1"; print_usage >&2; return 2; }
 
+# -----------------------------------------------------------------------------
+# authenticate UTILISATEUR
+# Demande le mot de passe et le compare au hachage enregistré.
+# En cas de succès, le hachage est mémorisé dans RVSH_AUTH_HASH : run_session
+# vérifiera ensuite, sous verrou, que le compte n'a pas changé entre-temps.
+# Le mot de passe en clair est effacé de la mémoire (unset) dès qu'il ne sert plus.
+# -----------------------------------------------------------------------------
 authenticate() {
-    local user=$1 stored
-    with_lock load_hash "$user" || { fail 'authentification refusée.'; return 1; }
-    stored=$RVSH_HASH
-    read_password 'Mot de passe : ' || return 1
-    if ! password_matches "$stored" "$RVSH_PASSWORD"; then
-        unset RVSH_PASSWORD
-        fail 'authentification refusée.'
-        return 1
+    local user=$1 stored                                   # local = variables visibles uniquement dans la fonction.
+    with_lock load_hash "$user" || { fail 'authentification refusée.'; return 1; }   # Lit le hachage sous verrou ; compte inconnu => refus (message volontairement vague).
+    stored=$RVSH_HASH                                      # load_hash a rempli RVSH_HASH ; on en garde une copie locale.
+    read_password 'Mot de passe : ' || return 1            # Saisie masquée (hors verrou, pour ne pas bloquer les autres terminaux).
+    if ! password_matches "$stored" "$RVSH_PASSWORD"; then # Recalcule le hachage du mot de passe saisi et compare.
+        unset RVSH_PASSWORD                                # Efface le mot de passe en clair.
+        fail 'authentification refusée.'                   # Message d'erreur sur stderr.
+        return 1                                           # Échec.
     fi
-    unset RVSH_PASSWORD
-    RVSH_AUTH_HASH=$stored
+    unset RVSH_PASSWORD                                    # Succès : on efface aussi le mot de passe en clair.
+    RVSH_AUTH_HASH=$stored                                 # Mémorise le hachage validé pour la suite.
 }
 
+# -----------------------------------------------------------------------------
+# run_connect MACHINE UTILISATEUR : mode "rvsh -connect machine utilisateur".
+# Ordre des vérifications : syntaxe des noms -> pas root -> stockage prêt ->
+# réseau initialisé -> droit d'accès -> mot de passe -> ouverture de la session.
+# -----------------------------------------------------------------------------
 run_connect() {
-    local host=$1 user=$2
-    if ! valid_name "$host" || ! valid_name "$user"; then fail "nom de machine ou d’utilisateur invalide."; return 1; fi
-    [[ $user != root ]] || { fail 'utiliser rvsh -admin pour le compte root.'; return 1; }
-    prepare_storage || return 1
-    [[ -f $RVSH_DATA_DIR/initialized ]] || { fail 'réseau non initialisé ; lancer rvsh -admin.'; return 1; }
-    with_lock can_access "$user" "$host" || { fail "machine, utilisateur ou droit d’accès invalide."; return 1; }
-    authenticate "$user" || return 1
-    RVSH_ADMIN=0
-    run_session "$user" "$host" "$RVSH_AUTH_HASH"
+    local host=$1 user=$2                                  # $1 = machine, $2 = utilisateur (ordre imposé par le sujet).
+    if ! valid_name "$host" || ! valid_name "$user"; then fail "nom de machine ou d’utilisateur invalide."; return 1; fi   # Refuse les noms dangereux (../, espaces, $(...)).
+    [[ $user != root ]] || { fail 'utiliser rvsh -admin pour le compte root.'; return 1; }   # root ne passe que par -admin.
+    prepare_storage || return 1                            # Crée/vérifie le dossier data/ et ouvre le verrou.
+    [[ -f $RVSH_DATA_DIR/initialized ]] || { fail 'réseau non initialisé ; lancer rvsh -admin.'; return 1; }   # Le réseau doit avoir été créé par l'admin.
+    with_lock can_access "$user" "$host" || { fail "machine, utilisateur ou droit d’accès invalide."; return 1; }   # Machine et compte existent, et le droit est accordé.
+    authenticate "$user" || return 1                       # Demande et vérifie le mot de passe.
+    RVSH_ADMIN=0                                           # Session ordinaire : pas de commandes d'administration.
+    run_session "$user" "$host" "$RVSH_AUTH_HASH"          # Lance la boucle du shell virtuel (lib/session.sh).
 }
 
+# -----------------------------------------------------------------------------
+# run_admin : mode "rvsh -admin".
+# Premier lancement : on choisit le mot de passe root et on crée hostroot (bootstrap).
+# Lancements suivants : on vérifie le mot de passe root.
+# bootstrap_locked renvoie 2 si un autre terminal a initialisé le réseau pendant
+# qu'on tapait le mot de passe : dans ce cas on s'authentifie normalement.
+# -----------------------------------------------------------------------------
 run_admin() {
-    local status
-    prepare_storage || return 1
-    if [[ ! -f $RVSH_DATA_DIR/initialized ]]; then
+    local status                                           # Pour mémoriser le code de retour de bootstrap_locked.
+    prepare_storage || return 1                            # Prépare data/ et le verrou.
+    if [[ ! -f $RVSH_DATA_DIR/initialized ]]; then         # Le fichier "initialized" n'existe pas encore : premier lancement.
         printf 'Initialisation du réseau virtuel : définir le mot de passe de root.\n'
-        new_password_hash || return 1
-        with_lock bootstrap_locked
-        status=$?
-        if [[ $status -eq 0 ]]; then
-            RVSH_AUTH_HASH=$RVSH_NEW_HASH
-            unset RVSH_NEW_HASH
-        elif [[ $status -eq 2 ]]; then
-            unset RVSH_NEW_HASH
-            authenticate root || return 1
-        else
+        new_password_hash || return 1                      # Saisie + confirmation, produit RVSH_NEW_HASH.
+        with_lock bootstrap_locked                         # Crée root, hostroot et le marqueur "initialized" (sous verrou).
+        status=$?                                          # $? = code de retour de la dernière commande.
+        if [[ $status -eq 0 ]]; then                       # 0 : c'est nous qui avons initialisé.
+            RVSH_AUTH_HASH=$RVSH_NEW_HASH                  # Le hachage qu'on vient de créer devient la référence.
+            unset RVSH_NEW_HASH                            # Nettoyage de la variable temporaire.
+        elif [[ $status -eq 2 ]]; then                     # 2 : quelqu'un d'autre a initialisé entre-temps.
+            unset RVSH_NEW_HASH                            # On jette notre hachage...
+            authenticate root || return 1                  # ...et on se connecte avec le mot de passe existant.
+        else                                               # Toute autre valeur : erreur d'écriture.
             unset RVSH_NEW_HASH
             return 1
         fi
-    else
-        authenticate root || return 1
+    else                                                   # Réseau déjà initialisé :
+        authenticate root || return 1                      # on demande simplement le mot de passe root.
     fi
-    RVSH_ADMIN=1
-    run_session root hostroot "$RVSH_AUTH_HASH"
+    RVSH_ADMIN=1                                           # Cette session a les droits d'administration.
+    run_session root hostroot "$RVSH_AUTH_HASH"            # L'admin arrive toujours sur hostroot (exigé par le sujet).
 }
 
+# -----------------------------------------------------------------------------
+# main : analyse des arguments. "$@" = tous les arguments, chacun gardé intact.
+# $# = nombre d'arguments ; $1, $2, $3 = arguments un par un.
+# Les commentaires de main sont placés AU-DESSUS des lignes (et non en fin de
+# ligne) : la coloration Bash de VS Code se perd sinon dans ce case.
+# -----------------------------------------------------------------------------
 main() {
+    # Aucun argument => erreur d'usage.
     [[ $# -gt 0 ]] || { usage_error 'mode manquant.'; return 2; }
+    # On aiguille selon le premier argument.
     case "$1" in
+        # --help ou -h : le | sépare plusieurs motifs acceptés.
+        # Affiche l'aide sur la sortie standard (code 0). ;; termine une branche du case.
         --help|-h)
             [[ $# -eq 1 ]] || { usage_error "l’aide ne prend aucun argument."; return 2; }
             print_usage
             ;;
+        # -connect : exactement 3 arguments ; -n = chaîne non vide.
+        # $2 = machine, $3 = utilisateur.
         -connect)
             [[ $# -eq 3 && -n $2 && -n $3 ]] || { usage_error "-connect attend un nom de machine et un nom d’utilisateur non vides."; return 2; }
             run_connect "$2" "$3"
             ;;
+        # -admin : aucun argument supplémentaire.
         -admin)
             [[ $# -eq 1 ]] || { usage_error '-admin ne prend aucun argument.'; return 2; }
             run_admin
             ;;
+        # * = n'importe quoi d'autre : mode inconnu.
         *) usage_error "mode inconnu : $1" ;;
     esac
 }
 
+# Lance le programme. Le code de retour du script est celui de main.
 main "$@"

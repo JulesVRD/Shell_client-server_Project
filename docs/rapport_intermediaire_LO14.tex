@@ -238,10 +238,14 @@ temps, session tuée par \mbox{\cmd{kill -9}}, noms invalides et tentatives d'in
 \section{Répartition et suite du travail}
 
 La conception et les choix présentés ici ont été discutés à deux. Pour l'écriture,
-chacun a son domaine. Selyan s'occupe du stockage (\cmd{lib/storage.sh}), du verrou,
-des sessions (\cmd{lib/session.sh}) et des tests multi-terminaux. Jules s'occupe des
-commandes virtuelles (\cmd{lib/commands.sh}), des messages \cmd{write} et \cmd{wall},
-de la documentation et des rapports.
+chacun a son domaine. Selyan s'occupe du stockage (\cmd{lib/storage.sh}), du verrou et
+des sessions (\cmd{lib/session.sh}). Jules s'occupe du point d'entrée \cmd{rvsh} et de ses
+deux modes, des commandes virtuelles (\cmd{lib/commands.sh}) et des messages \cmd{write}
+et \cmd{wall}.
+
+Les tests sont partagés : chacun écrit ceux de son domaine, Jules les tests
+en ligne de commande (\cmd{tests/cli.sh}), Selyan les scénarios multi-terminaux
+(\cmd{tests/integration.py}). La documentation et les rapports sont rédigés à deux.
 
 \cle{Toutes les commandes demandées par le sujet existent déjà}, en mode connect comme en
 mode admin, et elles sont couvertes par les tests. D'ici le rapport final

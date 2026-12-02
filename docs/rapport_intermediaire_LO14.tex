@@ -1,0 +1,279 @@
+% Rapport intermédiaire LO14 — compilation : xelatex rapport_intermediaire_LO14.tex
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{fontspec}
+\usepackage[french]{babel}
+\setmainfont{LibertinusSerif}[Extension=.otf,UprightFont=*-Regular,BoldFont=*-Bold,ItalicFont=*-Italic,BoldItalicFont=*-BoldItalic]
+\setmonofont{DejaVuSansMono}[Extension=.ttf,BoldFont=*-Bold,Scale=0.84]
+
+\usepackage[a4paper,top=2.2cm,bottom=2.4cm,left=2.4cm,right=2.4cm]{geometry}
+\usepackage[table]{xcolor}
+\usepackage[most]{tcolorbox}
+\usepackage{titlesec}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{fancyvrb}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{titre}{HTML}{1F3A5F}
+\definecolor{entete}{HTML}{E6ECF3}
+\definecolor{fond}{HTML}{F5F7FA}
+\newcommand{\cle}[1]{\textbf{\color{titre}#1}}
+\titleformat{\section}{\large\bfseries\color{titre}}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries\color{titre}}{\thesubsection}{0.5em}{}
+\titlespacing*{\section}{0pt}{1.1em}{0.4em}
+\titlespacing*{\subsection}{0pt}{0.8em}{0.25em}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+\setlist{itemsep=0.15em,topsep=0.2em}
+\renewcommand{\arraystretch}{1.25}
+\newcommand{\fichier}[1]{\textcolor{titre}{#1}}
+\newcommand{\cmd}[1]{\texttt{#1}}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\hypersetup{pdftitle={LO14 - Rapport intermédiaire (rvsh)},pdfauthor={Jules Ouvrard, Selyan Mouhali}}
+
+\begin{document}
+
+\begin{center}
+  {\LARGE\bfseries\color{titre} LO14 -- Réseau virtuel de machines (\cmd{rvsh})}\\[0.4em]
+  {\large Rapport intermédiaire : structure du programme et choix envisagés}\\[0.4em]
+  OUVRARD Jules -- MOUHALI Selyan \quad·\quad Décembre 2026
+\end{center}
+
+\section{Le sujet en bref}
+
+Le projet demande d'écrire en Bash une commande \cmd{rvsh} qui simule un réseau de
+machines Linux. Avec \cmd{rvsh -connect machine utilisateur}, un utilisateur ouvre une
+session sur une machine virtuelle et obtient le prompt \cmd{utilisateur@machine >}.
+Avec \cmd{rvsh -admin}, l'administrateur s'authentifie par mot de passe et arrive sur
+\cmd{root@hostroot >}, d'où il gère les machines, les comptes, les droits d'accès et les
+messages. Plusieurs personnes doivent pouvoir utiliser le réseau en même temps depuis
+des terminaux différents, et s'envoyer des messages (\cmd{write}, \cmd{wall}).
+
+\section{Structure du programme}
+
+Il n'y a \cle{pas de serveur}. Chaque terminal lance son propre processus \cmd{rvsh}, et
+tous ces processus lisent et modifient le même dossier de données, \cmd{data/}, protégé
+par un verrou. Le code est réparti en un script principal et trois bibliothèques :
+
+\begin{center}
+\begin{tabularx}{\linewidth}{>{\ttfamily}p{3.1cm}L}
+\toprule
+\rowcolor{entete}\normalfont\bfseries Fichier & \bfseries Rôle \\
+\midrule
+\fichier{rvsh} & Analyse des arguments (\cmd{-connect}, \cmd{-admin}, \cmd{--help}),
+       authentification, initialisation du réseau au premier \cmd{-admin}, puis
+       lancement de la session. \\
+\fichier{lib/storage.sh} & Création et contrôle de \cmd{data/}, verrou, validation des noms,
+       hachage et vérification des mots de passe, droits d'accès. \\
+\fichier{lib/session.sh} & Pile des connexions (\cmd{rconnect}/\cmd{exit}), boucle du prompt,
+       affichage des messages reçus, nettoyage à la sortie. \\
+\fichier{lib/commands.sh} & Commandes virtuelles (\cmd{who}, \cmd{rusers}, \cmd{rhost},
+       \cmd{su}, \cmd{passwd}, \cmd{finger}, \cmd{write}, \cmd{host}, \cmd{user},
+       \cmd{wall}, \cmd{afinger}) et aiguillage de la ligne saisie. \\
+\fichier{tests/, Makefile} & Tests de la ligne de commande en Bash, tests d'intégration en
+       Python, cibles \cmd{make check}, \cmd{make test} et \cmd{make lint}. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Au prompt, la ligne saisie est découpée en mots et un \cmd{case} appelle la fonction
+de la commande. Les fonctions dont le nom se termine par \cmd{\_locked} supposent que
+le verrou est déjà pris : on ne les appelle qu'à travers \cmd{with\_lock}.
+
+\section{Représentation des données}
+
+Les machines et les comptes n'existent pas dans le système hôte. Ce sont \cle{des dossiers et
+des petits fichiers texte} :
+
+\begin{tcolorbox}[enhanced,colback=fond,colframe=fond,borderline west={2.5pt}{0pt}{titre},sharp corners,boxrule=0pt,left=10pt,right=6pt,top=2pt,bottom=2pt,before skip=6pt,after skip=6pt]
+\begin{Verbatim}[fontsize=\footnotesize]
+data/
+├── .rvsh-data              fichier témoin : dossier créé par rvsh
+├── initialized             présent une fois le réseau initialisé
+├── hosts/<machine>/        une machine = un dossier (hostroot créé d'office)
+├── users/<compte>/password hachage SHA-512 du mot de passe
+│                 /grants   machines autorisées, une par ligne
+│                 /info     texte affiché par finger
+├── sessions/<PID>-<n>      une connexion : utilisateur, machine, date, PID
+├── inbox/<PID>-<n>         messages en attente pour cette connexion
+├── mail/<compte>           messages « wall -n » d'un compte hors ligne
+└── lock                    fichier sur lequel porte le verrou
+\end{Verbatim}
+\end{tcolorbox}
+
+Avec ce découpage, ajouter une machine revient à faire un \cmd{mkdir}, et vérifier
+qu'un compte existe se fait avec \cmd{[[ -d ... ]]}. Changer un mot de passe ne
+réécrit qu'un fichier. \cmd{who} et \cmd{rusers} lisent le contenu de
+\cmd{sessions/}. Le dossier est créé avec les droits 700 et les fichiers avec les
+droits 600 (\cmd{umask 077}).
+
+\section{Choix techniques et alternatives écartées}
+
+\subsection{Une simulation par fichiers partagés}
+
+Tous les terminaux tournent sur la même machine Linux et partagent \cmd{data/}. Créer
+de vrais comptes Linux avec \cmd{useradd} demanderait les droits root et modifierait le
+système. Des machines virtuelles ou des conteneurs seraient trop lourds pour ce qui reste
+un réseau simulé. Un serveur TCP (avec \cmd{nc} ou \cmd{socat}) obligerait à écrire un
+protocole et à garder un processus lancé en permanence, sans rien apporter de plus par
+rapport au sujet. Nous n'avons pas non plus voulu d'un fichier unique à la manière de
+\cmd{/etc/passwd} : il faudrait le réécrire en entier à chaque modification, avec un
+risque de corruption si deux terminaux écrivent en même temps.
+
+\subsection{Les accès concurrents : verrou \texttt{flock}}
+
+Deux terminaux peuvent modifier les mêmes fichiers au même moment, par exemple deux
+administrateurs qui lancent \cmd{user grant} en même temps. Chaque opération sur
+l'état partagé prend donc un \cle{verrou exclusif} \cmd{flock} sur \cmd{data/lock}. Si le
+processus meurt, le noyau libère le verrou, alors qu'un verrou « maison » fait avec
+\cmd{mkdir} pourrait rester bloqué. Au bout de 10 secondes d'attente, la commande
+abandonne avec le message « stockage occupé ».
+
+La saisie d'un mot de passe se fait hors verrou, pour ne pas bloquer les autres
+terminaux pendant que l'utilisateur tape. Avant d'écrire, le programme reprend le
+verrou et vérifie que le hachage enregistré n'a pas changé entre-temps.
+
+\subsection{Les mots de passe}
+
+Les mots de passe sont stockés au format \cle{SHA-512 crypt avec un sel aléatoire}
+(\cmd{\$6\$sel\$hachage}), comme dans \cmd{/etc/shadow}. Le calcul est fait par
+\cmd{openssl passwd -6}. La saisie est masquée (\cmd{read -s}). Le mot de passe est
+envoyé à \cmd{openssl} par un tube et non en argument, sinon il apparaîtrait dans
+\cmd{ps}, et la variable qui le contient est supprimée (\cmd{unset}) dès qu'elle ne sert
+plus. Il n'y a pas de mot de passe par défaut : celui de root est choisi au premier
+lancement de \cmd{rvsh -admin}. Nous avons écarté \cmd{sha256sum}, qui n'utilise pas de
+sel, et \cmd{mkpasswd}, qui n'est pas installé partout.
+
+\subsection{Les sessions et la commande \texttt{exit}}
+
+Chaque connexion a un identifiant \cmd{<PID>-<compteur>} et un fichier dans
+\cmd{sessions/}. Un même utilisateur peut donc être connecté plusieurs fois sur la même
+machine, ce que demande le sujet. Dans un terminal, les connexions forment une \cle{pile} :
+\cmd{rconnect} ajoute une machine, \cmd{exit} la retire et revient à la précédente
+(A, puis B, puis C ; ensuite C vers B, puis B vers A). Le dernier \cmd{exit} quitte
+\cmd{rvsh}.
+
+Si le terminal se ferme normalement ou est interrompu, des \cmd{trap} suppriment ses
+sessions. Après un \mbox{\cmd{kill -9}}, aucun \cmd{trap} ne s'exécute : la session restée
+sur le disque est repérée par \mbox{\cmd{kill -0 PID}} et supprimée à la prochaine commande
+qui parcourt les sessions (\cmd{who}, \cmd{rusers}, \cmd{write}, \cmd{wall}, ou une
+suppression).
+
+\subsection{Les messages : \texttt{write} et \texttt{wall}}
+
+Un message est ajouté au fichier \cmd{inbox/} de chaque connexion destinataire. Chaque
+\cmd{rvsh} lance en arrière-plan un petit processus qui relit ces fichiers toutes les
+0,2 seconde et affiche ce qui est arrivé. Le message s'affiche donc \cle{même si le
+destinataire ne tape rien}. Pour \cmd{wall -n}, les comptes qui n'ont aucune session
+reçoivent le message dans \cmd{mail/<compte>}. À leur connexion suivante, il est
+recopié dans la boîte de la session puis effacé, ce qui évite de le livrer deux fois.
+
+Nous avons envisagé d'écrire directement dans le terminal du destinataire
+(\cmd{/dev/pts/N}), d'utiliser des tubes nommés ou des signaux. Nous les avons
+écartés : les tubes nommés bloquent tant que personne ne lit, et un signal interrompt
+la saisie en cours.
+
+\subsection{La sécurité de la saisie}
+
+\cle{Aucune ligne tapée n'est exécutée comme une commande Linux} : il n'y a ni \cmd{eval} ni
+\cmd{bash -c}, seulement un \cmd{case} sur la liste des commandes connues. Taper
+\cmd{ls} ou \cmd{rm -rf /} affiche « commande virtuelle inconnue ». Comme les noms de
+machines et de comptes deviennent des noms de fichiers, ils doivent commencer par une
+lettre, ne contenir que des lettres, des chiffres, \cmd{\_} ou \cmd{-}, et faire au
+plus 32 caractères. Un nom comme \cmd{../etc} est donc refusé. Enfin, \cmd{rvsh}
+refuse de travailler dans un dossier de données qui serait un lien symbolique, ou qui
+contiendrait déjà des fichiers sans avoir été créé par \cmd{rvsh}.
+
+\section{Interprétations du sujet}
+
+Sur certains points, le sujet laisse le choix. Voici ce que nous avons retenu :
+
+\begin{center}
+\begin{tabularx}{\linewidth}{LL}
+\toprule
+\rowcolor{entete}\bfseries Règle retenue & \bfseries Raison \\
+\midrule
+\cmd{hostroot} et le compte root sont créés au premier \cmd{rvsh -admin}. &
+  Le sujet dit que \cmd{hostroot} existe dès le début. \\
+root ne se connecte que par \cmd{rvsh -admin} ; \cmd{su root} est refusé hors
+  session admin. &
+  L'administration doit rester protégée par le mot de passe administrateur. \\
+root a accès à toutes les machines. & C'est l'administrateur du réseau. \\
+Les commandes d'administration demandent une session \cmd{-admin} et
+  l'utilisateur root. &
+  Après un \cmd{su alice} dans une session admin, on n'a plus les droits
+  d'administration. \\
+\cmd{su} remplace l'utilisateur de la connexion courante. &
+  Le sujet demande de changer d'utilisateur sans changer de machine. \\
+\cmd{write} atteint toutes les connexions du destinataire sur la machine
+  indiquée. &
+  Un utilisateur peut être connecté plusieurs fois sur la même machine. \\
+\cmd{passwd} modifie le seul fichier du compte. &
+  Le changement vaut pour tout le réseau, comme demandé. \\
+Une machine, un compte ou un droit utilisé par une session ne peut pas être
+  supprimé. &
+  Sinon, des sessions resteraient rattachées à une machine qui n'existe plus. \\
+\cmd{rvsh} renvoie 0 en cas de succès, 1 en cas de refus et 2 si les arguments
+  sont incorrects. &
+  Convention habituelle des commandes Unix. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\section{Tests}
+
+Le script \cmd{tests/cli.sh} fait 11 vérifications sur les arguments de la ligne de
+commande. Le fichier \cmd{tests/integration.py} lance 7 scénarios qui ouvrent de vrais
+terminaux (pseudo-terminaux) en parallèle : connexions A, B puis C et retours par
+\cmd{exit}, deux sessions du même utilisateur sur une machine, \cmd{write},
+\cmd{wall} et \cmd{wall -n}, deux administrateurs qui modifient les droits en même
+temps, session tuée par \mbox{\cmd{kill -9}}, noms invalides et tentatives d'injection.
+\cle{Les deux suites passent} sous Linux (\cmd{make test}).
+
+\section{Répartition et suite du travail}
+
+La conception et les choix présentés ici ont été discutés à deux. Pour l'écriture,
+chacun a son domaine. Selyan s'occupe du stockage (\cmd{lib/storage.sh}), du verrou et
+des sessions (\cmd{lib/session.sh}). Jules s'occupe du point d'entrée \cmd{rvsh} et de ses
+deux modes, des commandes virtuelles (\cmd{lib/commands.sh}) et des messages \cmd{write}
+et \cmd{wall}.
+
+Les tests sont partagés : chacun écrit ceux de son domaine, Jules les tests
+en ligne de commande (\cmd{tests/cli.sh}), Selyan les scénarios multi-terminaux
+(\cmd{tests/integration.py}). La documentation et les rapports sont rédigés à deux.
+
+\cle{Toutes les commandes demandées par le sujet existent déjà}, en mode connect comme en
+mode admin, et elles sont couvertes par les tests. D'ici le rapport final
+(10 janvier 2027), nous voulons :
+\begin{itemize}
+  \item faire en sorte que \cmd{su} empile l'utilisateur au lieu de le remplacer, pour
+        qu'\cmd{exit} revienne à l'utilisateur précédent comme sous Linux ;
+  \item afficher \cmd{who} et \cmd{rusers} en colonnes avec un en-tête, et ajouter à
+        \cmd{finger} les machines où l'utilisateur est connecté ;
+  \item faire annuler la ligne en cours par Ctrl-C au lieu de quitter, garder un
+        historique des commandes, et accepter \cmd{wall –n} écrit avec un tiret long,
+        tel qu'il apparaît dans le sujet (seul \cmd{-n} est reconnu aujourd'hui).
+\end{itemize}
+
+\section{Limites connues}
+
+\begin{itemize}
+  \item Le réseau est simulé sur une seule machine : tous les terminaux doivent
+        utiliser le même dossier \cmd{data/}.
+  \item Les sessions sont identifiées par le PID du processus. Si un PID est réutilisé
+        après un redémarrage, une ancienne session pourrait être prise pour une
+        session active.
+  \item Les boîtes de messages sont relues toutes les 0,2 seconde. Cela marche bien,
+        mais le processus tourne en permanence même quand il n'y a rien à lire.
+  \item Un message qui arrive pendant la saisie s'affiche au milieu de la ligne en
+        cours (la ligne tapée reste correcte).
+  \item Après un \mbox{\cmd{kill -9}}, la session n'est retirée qu'à la prochaine commande qui
+        parcourt les sessions.
+\end{itemize}
+
+\end{document}

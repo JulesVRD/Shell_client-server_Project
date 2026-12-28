@@ -24,7 +24,7 @@
 
 # -----------------------------------------------------------------------------
 # authenticated_session_locked UTILISATEUR MACHINE HACHAGE_ATTENDU
-# Ouvre la première connexion, en vérifiant que le hachage n'a pas changé depuis
+# Ouvre une connexion (initiale ou su), en vérifiant que le hachage n'a pas changé depuis
 # la saisie du mot de passe (saisie faite hors verrou : l'admin aurait pu, entre-temps,
 # changer le mot de passe ou supprimer le compte).
 # -----------------------------------------------------------------------------
@@ -33,7 +33,7 @@ authenticated_session_locked() {
     load_hash "$user" && [[ $RVSH_HASH == "$expected" ]] || {      # Compte toujours présent ET hachage identique ?
         fail 'compte modifié ; recommencer la connexion.'; return 1;   # Sinon : refus.
     }
-    push_session_locked "$user" "$host"                            # Empile la première connexion.
+    push_session_locked "$user" "$host"                            # Conserve la connexion précédente sous la nouvelle.
 }
 
 # Sessions imbriquées et réception des messages.
@@ -47,7 +47,7 @@ current_identity() {
 
 # -----------------------------------------------------------------------------
 # push_session_locked UTILISATEUR MACHINE : ouvre une nouvelle connexion (empile).
-# Utilisée à la connexion initiale et par rconnect.
+# Utilisée à la connexion initiale, par rconnect et par su.
 # -----------------------------------------------------------------------------
 push_session_locked() {
     local user=$1 host=$2 id
@@ -94,7 +94,7 @@ cleanup_sessions_locked() {
 }
 
 # -----------------------------------------------------------------------------
-# cleanup : nettoyage de fin de programme (sortie normale, Ctrl-C, terminal fermé...).
+# cleanup : nettoyage de fin de programme (sortie normale, SIGTERM, terminal fermé...).
 # Arrête le notificateur, puis supprime toutes les sessions encore ouvertes.
 # -----------------------------------------------------------------------------
 cleanup() {
@@ -152,33 +152,32 @@ start_notifier() {
 
 # -----------------------------------------------------------------------------
 # show_sessions_locked current|all : implémente who (current) et rusers (all).
-# Affiche "utilisateur<TAB>machine<TAB>date heure" pour chaque session active.
+# printf réserve 32 caractères par nom (la longueur maximale autorisée).
+# Le même format sert à l'en-tête et aux lignes : les colonnes restent alignées.
 # -----------------------------------------------------------------------------
 show_sessions_locked() {
     local scope=$1 file user host stamp pid
     prune_sessions                                          # Retire d'abord les sessions mortes.
+    printf '%-32s %-32s %s\n' 'UTILISATEUR' 'MACHINE' 'CONNEXION'
     for file in "$RVSH_DATA_DIR/sessions/"*; do
         [[ -f $file ]] || continue
         IFS=$'\t' read -r user host stamp pid < "$file"
         [[ $scope == all || $host == "$RVSH_HOST" ]] || continue   # who : seulement la machine courante.
-        printf '%s\t%s\t%s\n' "$user" "$host" "$stamp"
+        printf '%-32s %-32s %s\n' "$user" "$host" "$stamp"
     done
 }
 
-# -----------------------------------------------------------------------------
-# replace_user_locked UTILISATEUR HACHAGE_ATTENDU : implémente su.
-# Remplace l'utilisateur de la connexion courante, sans changer de machine.
-# Choix : on ne crée PAS de nouvelle connexion (exit ne revient donc pas à l'ancien utilisateur).
-# -----------------------------------------------------------------------------
-replace_user_locked() {
-    local user=$1 expected_hash=$2 id=${RVSH_IDS[RVSH_DEPTH]}
-    if ! load_hash "$user" || [[ $RVSH_HASH != "$expected_hash" ]] || ! can_access "$user" "$RVSH_HOST"; then   # Compte inchangé et droit sur la machine courante ?
-        fail 'identité ou droits modifiés ; reconnexion refusée.'; return 1;
+# read_command_line : lit la prochaine commande dans RVSH_LINE.
+# Le return du piège quitte cette fonction si Readline reçoit Ctrl-C.
+# Sans ce return, read -e peut rester en attente après l'interruption.
+read_command_line() {
+    trap 'printf "\n"; return 130' INT
+    if [[ -t 0 ]]; then
+        # -e active Readline : édition de la ligne et rappel par les flèches.
+        IFS= read -e -r -p "$RVSH_USER@$RVSH_HOST > " RVSH_LINE
+    else
+        IFS= read -r RVSH_LINE                              # Fichier ou tube : pas de prompt ni de Readline.
     fi
-    printf '%s\t%s\t%s\t%s\n' "$user" "$RVSH_HOST" "$(date '+%Y-%m-%d %H:%M:%S')" "$$" > "$RVSH_DATA_DIR/sessions/$id"   # Réécrit le fichier de session avec le nouvel utilisateur.
-    RVSH_USERS[RVSH_DEPTH]=$user                            # Met à jour la pile...
-    current_identity                                        # ...et le prompt.
-    deliver_offline "$user" "$id"                           # Le nouvel utilisateur reçoit ses messages wall -n en attente.
 }
 
 # -----------------------------------------------------------------------------
@@ -191,21 +190,29 @@ replace_user_locked() {
 #   La boucle s'arrête quand la pile est vide (dernier exit) ou sur Ctrl-D (fin de saisie).
 # -----------------------------------------------------------------------------
 run_session() {
-    local line command arguments
+    local line command arguments status
     RVSH_DEPTH=-1 RVSH_SEQUENCE=0                           # Pile vide, aucune connexion ouverte.
     RVSH_IDS=() RVSH_USERS=() RVSH_HOSTS=()                 # Tableaux vides.
     trap cleanup EXIT                                       # À la fin du script, quelle qu'en soit la cause : cleanup.
-    trap 'exit 130' INT                                     # Ctrl-C (SIGINT) : on quitte (128 + 2), ce qui déclenche le piège EXIT.
+    # Ctrl-C annule la saisie ; le drapeau distingue SIGINT de Ctrl-D (fin de fichier).
+    trap 'RVSH_INTERRUPTED=1; printf "\n"' INT
     trap 'exit 143' TERM                                    # SIGTERM (kill) : 128 + 15.
     trap 'exit 129' HUP                                     # Terminal fermé (SIGHUP) : 128 + 1.
     with_lock authenticated_session_locked "$1" "$2" "$3" || return 1   # Première connexion.
+    history -c                                              # Historique privé à ce terminal, uniquement en mémoire.
     start_notifier                                          # Affichage des messages en arrière-plan.
     while [[ $RVSH_DEPTH -ge 0 ]]; do                       # Tant qu'il reste au moins une connexion.
         with_lock drain_messages_locked                     # Affiche les messages arrivés juste avant le prompt.
-        if [[ -t 0 ]]; then printf '%s@%s > ' "$RVSH_USER" "$RVSH_HOST"; fi   # -t 0 : l'entrée est un vrai terminal. Si on envoie un fichier en entrée (tests), pas de prompt.
-        if ! IFS= read -r line; then break; fi              # Lit une ligne ; Ctrl-D (fin de fichier) => on sort de la boucle.
+        RVSH_INTERRUPTED=0
+        read_command_line
+        status=$?
+        trap 'RVSH_INTERRUPTED=1; printf "\n"' INT           # Pendant une commande (ex. read -s), marque simplement l'interruption.
+        if [[ $status -eq 130 || $RVSH_INTERRUPTED -eq 1 ]]; then continue; fi
+        if [[ $status -ne 0 ]]; then break; fi               # Ctrl-D ou fin de l'entrée : ferme les connexions.
+        line=$RVSH_LINE
         IFS=$' \t' read -r command arguments <<< "$line"    # <<< envoie la chaîne à read : 1er mot -> command, le reste -> arguments.
         [[ -n $command ]] || continue                       # Ligne vide : on réaffiche le prompt.
+        history -s "$line"                                  # Mémorise le texte sans l'exécuter comme du Bash.
         dispatch_command "$command" "$arguments"            # Exécute la commande virtuelle (JAMAIS une commande système).
     done
     cleanup                                                 # Nettoyage explicite...

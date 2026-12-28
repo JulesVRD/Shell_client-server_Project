@@ -148,12 +148,25 @@ command_user() {
     esac
 }
 
-# finger_locked UTILISATEUR : affiche le nom et les informations saisies par afinger.
+# finger_locked UTILISATEUR : affiche la fiche et les machines où le compte est connecté.
 finger_locked() {
-    local user=$1
+    local user=$1 file session_user host stamp pid
+    local hosts=()
     valid_name "$user" && [[ -d $RVSH_DATA_DIR/users/$user ]] || { fail 'utilisateur inconnu.'; return 1; }
     printf 'Utilisateur : %s\n' "$user"
     if [[ -s $RVSH_DATA_DIR/users/$user/info ]]; then cat -- "$RVSH_DATA_DIR/users/$user/info"; else printf 'Aucune information complémentaire.\n'; fi
+    prune_sessions
+    for file in "$RVSH_DATA_DIR/sessions/"*; do
+        [[ -f $file ]] || continue
+        IFS=$'\t' read -r session_user host stamp pid < "$file"
+        if [[ $session_user == "$user" ]]; then hosts+=("$host"); fi
+    done
+    if [[ ${#hosts[@]} -eq 0 ]]; then
+        printf 'Aucune connexion active.\n'
+    else
+        printf 'Machines connectées :\n'
+        printf '%s\n' "${hosts[@]}" | sort -u                 # Une machine par ligne, sans doublons.
+    fi
 }
 
 # afinger_locked UTILISATEUR TEXTE : remplace les informations finger du compte.
@@ -164,7 +177,8 @@ afinger_locked() {
 }
 
 # -----------------------------------------------------------------------------
-# command_su UTILISATEUR : changer d'utilisateur sur la même machine.
+# command_su UTILISATEUR : empiler un utilisateur sur la même machine.
+# exit retire cette connexion et retrouve l'identité précédente.
 # su root n'est accepté que dans une session ouverte par -admin.
 # -----------------------------------------------------------------------------
 command_su() {
@@ -176,7 +190,7 @@ command_su() {
     read_password 'Mot de passe : ' || return 1                        # Mot de passe du compte CIBLE (comme le su de Linux).
     if ! password_matches "$stored" "$RVSH_PASSWORD"; then unset RVSH_PASSWORD; fail 'authentification refusée.'; return 1; fi
     unset RVSH_PASSWORD
-    with_lock replace_user_locked "$user" "$stored"                    # Remplace l'identité (lib/session.sh).
+    with_lock authenticated_session_locked "$user" "$RVSH_HOST" "$stored"   # Vérifie encore le compte, puis empile une connexion.
 }
 
 # change_password_locked UTILISATEUR ANCIEN_HACHAGE : écrit le nouveau hachage
@@ -252,7 +266,7 @@ wall_locked() {
 print_commands() {
     cat <<'HELP'
 who | rusers | rhost | rconnect machine | su utilisateur | passwd
-finger [utilisateur] | write utilisateur@machine message | exit | help
+finger [utilisateur] | write utilisateur@machine message | history | exit | help
 Administration (root) :
   host add|del machine ; host list
   user add|del|passwd utilisateur ; user list
@@ -274,6 +288,10 @@ dispatch_command() {
     local words=()
     IFS=$' \t' read -r -a words <<< "$arguments"                       # -a : découpe en tableau selon espaces/tabulations.
     case "$command" in
+        history)
+            [[ ${#words[@]} -eq 0 ]] || { fail 'usage : history'; return 1; }
+            history                                        # Builtin Bash : affiche les commandes ajoutées par history -s.
+            ;;
         help)
             [[ ${#words[@]} -eq 0 ]] || { fail 'usage : help'; return 1; }
             print_commands
@@ -315,7 +333,8 @@ dispatch_command() {
         wall)
             require_admin || return 1
             IFS=$' \t' read -r target message <<< "$arguments"         # Le 1er mot est-il "-n" ?
-            if [[ $target == -n ]]; then offline=1; else message=$arguments; fi   # Sinon, toute la ligne est le message.
+            # Le sujet utilise aussi un tiret long : on accepte les deux écritures.
+            if [[ $target == -n || $target == '–n' ]]; then offline=1; else message=$arguments; fi
             [[ -n $message ]] || { fail 'usage : wall [-n] message'; return 1; }
             with_lock wall_locked "$offline" "$message"
             ;;

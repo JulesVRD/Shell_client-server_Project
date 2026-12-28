@@ -58,7 +58,7 @@ git merge --ff-only origin/main
 ```
 
 **Environnement :** Linux ou WSL, Bash ≥ 3.2, OpenSSL avec `passwd -6`,
-`flock` fourni par util-linux, et les outils usuels `grep`, `awk`, `tr`, `date`,
+`flock` fourni par util-linux, et les outils usuels `grep`, `awk`, `tr`, `sort`, `date`,
 `sleep`, `mkdir`, `mv` et `rm`. `make`, Python 3 et ShellCheck servent aux tests.
 Sur macOS, suivre la [méthode Docker](#docker).
 
@@ -180,9 +180,11 @@ flowchart LR
 
 - Chaque `rconnect` vérifie le droit d'accès à la machine cible et conserve la connexion précédente.
 - A et B restent enregistrées comme connectées pendant que C est au premier plan.
-- `su utilisateur` remplace l'identité de la connexion courante sans changer de machine.
+- `su utilisateur` ouvre une connexion imbriquée sur la même machine ; `exit` retrouve l'utilisateur précédent.
 - Deux connexions du même utilisateur sur la même machine sont deux sessions distinctes.
-- Une sortie normale, EOF, SIGINT, SIGHUP ou SIGTERM nettoie les sessions du processus.
+- Une sortie normale, EOF, SIGHUP ou SIGTERM nettoie les sessions du processus.
+- `Ctrl+C` annule la saisie et conserve la session ; `Ctrl+D` sur une ligne vide quitte le programme.
+- Les flèches haut/bas rappellent les commandes du terminal courant. L'historique reste en mémoire et ne contient pas les saisies de mots de passe.
 
 ## Parcours d'un message
 
@@ -221,11 +223,12 @@ du compte et n'est pas répété aux connexions suivantes.
 | `rusers` | Même information pour toutes les machines du réseau. |
 | `rhost` | Liste des machines virtuelles. |
 | `rconnect machine` | Connexion imbriquée à une autre machine, avec le compte courant. |
-| `su utilisateur` | Changement d'utilisateur après authentification, sur la même machine. |
+| `su utilisateur` | Nouvelle connexion après authentification, sur la même machine ; `exit` revient à l'utilisateur précédent. |
 | `passwd` | Vérification du mot de passe actuel et changement valable sur tout le réseau. |
-| `finger [utilisateur]` | Informations complémentaires ; compte courant si aucun nom n'est donné. |
+| `finger [utilisateur]` | Informations complémentaires et machines connectées, sans doublons ; compte courant si aucun nom n'est donné. |
 | `write utilisateur@machine message` | Message à toutes les sessions du compte sur la machine désignée. |
 | `exit` | Ferme la connexion courante et revient à la précédente, si elle existe. |
+| `history` | Commandes saisies dans ce terminal ; aucune écriture dans un fichier d'historique. |
 | `help` | Aide du shell virtuel. |
 
 ### Administration
@@ -282,22 +285,26 @@ Règles retenues pour cette version :
 - `hostroot` et le compte root ne peuvent pas être supprimés.
 - La suppression d'une machine ou d'un compte utilisé, et le retrait d'un droit utilisé, sont refusés.
 - Un compte ordinaire ouvre le mode admin par `rvsh -admin` ; `su root` n'est pas une porte d'entrée vers ce mode.
-- Une session admin passée à un compte ordinaire perd ses commandes admin jusqu'au retour authentifié à root.
+- Une session admin passée à un compte ordinaire perd ses commandes admin ; `exit` retrouve la connexion root déjà authentifiée.
 - Un dossier existant non vide, sans marqueur rvsh, est refusé pour protéger ses fichiers.
 - La saisie n'est jamais exécutée par `eval` ou transmise à un shell système.
 
 ## Tests
 
-| Contrôle | Résultat de la validation du code `5024581` |
+Le [guide de lecture](docs/GUIDE-LECTURE.md) explique les changements et les passages techniques pour la soutenance.
+
+| Contrôle | Résultat de la validation des améliorations, sur la base de `cb992db` |
 |---|---|
 | Syntaxe Bash | Vérifiée sur le lanceur, les modules et le test CLI. |
 | Interface de lancement | **11 vérifications réussies.** |
-| Intégration sous Linux | **7 scénarios réussis**, dont plusieurs terminaux simultanés. |
+| Intégration sous Linux | **13 scénarios réussis**, dont plusieurs terminaux simultanés. |
 | ShellCheck | Aucun diagnostic avec analyse des modules sourcés. |
 
 Les scénarios couvrent l'authentification, les droits, A → B → C et les retours,
 `su`, le changement global de mot de passe, les sessions multiples, les messages
 immédiats et différés, les modifications concurrentes et le nettoyage des sessions.
+Ils vérifient aussi les colonnes, les machines affichées par `finger`, les flèches
+de l'historique, les touches Ctrl-C/Ctrl-D et les deux écritures de `wall -n`.
 
 ```bash
 make test    # Syntaxe, CLI et intégration ; nécessite Python 3
@@ -305,7 +312,8 @@ make lint    # Analyse statique ; nécessite ShellCheck
 ```
 
 Les tests utilisent des comptes et dossiers temporaires, indépendants des données
-du projet. Les preuves et les limites sont conservées dans le [compte rendu de validation](docs/VALIDATION.md).
+du projet. Les preuves récentes sont conservées dans le [compte rendu des améliorations](docs/VALIDATION-AMELIORATIONS.md).
+La [validation initiale](docs/VALIDATION.md) reste disponible comme historique.
 
 ## Docker
 

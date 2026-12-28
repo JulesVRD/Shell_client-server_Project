@@ -1,7 +1,7 @@
 # Explications complémentaires — projet `rvsh`
 
-> Document d'étude pour comprendre le projet en détail avant le rapport intermédiaire
-> (4 décembre 2026) et la soutenance (janvier 2027).
+> Document d'étude pour comprendre le projet et les améliorations du rapport intermédiaire.
+> À utiliser pour préparer le rapport final et la soutenance de janvier 2027.
 > Les explications **ligne par ligne** sont directement dans le code, sous forme de
 > commentaires. Ce document donne la vue d'ensemble, les raisons des choix et le mode d'emploi.
 
@@ -125,7 +125,7 @@ lisent, puis les deux réécrivent.
 - **Raffinement important :** les **mots de passe sont saisis hors verrou**. Si l'admin
   met deux minutes à taper un mot de passe, les autres terminaux ne sont pas bloqués. En
   contrepartie, juste avant d'écrire, on **revérifie** sous verrou que rien n'a changé
-  (fonctions `authenticated_session_locked`, `change_password_locked`, `replace_user_locked`).
+  (fonctions `authenticated_session_locked` (connexion et `su`), `change_password_locked`).
   Cette technique s'appelle la **concurrence optimiste**.
 - **Convention de nommage :** toute fonction dont le nom finit par `_locked` suppose que
   le verrou est déjà pris. On l'appelle toujours via `with_lock nom_locked ...`.
@@ -215,12 +215,12 @@ afficher un message **sans qu'elle tape quoi que ce soit** ?
 | `root` se connecte uniquement par `rvsh -admin` | Le sujet réserve l'administration à ce mode, protégé par mot de passe. |
 | `su root` est refusé hors d'une session admin | Sinon, `su` deviendrait une porte dérobée vers l'administration. |
 | Après `su alice` dans une session admin, les commandes admin sont refusées | `require_admin` vérifie **les deux** conditions : session `-admin` ET utilisateur `root`. |
-| `su` **remplace** l'utilisateur de la connexion courante | Choix de simplicité. ⚠️ Sous Linux, `su` ouvre un shell imbriqué et `exit` revient à l'utilisateur précédent : c'est à justifier ou à modifier (voir §5). |
+| `su` **empile** une connexion sur la même machine | L’identité précédente est conservée ; `exit` la retrouve, comme annoncé dans le rapport intermédiaire. |
 | On ne peut pas supprimer une machine ou un compte en cours d'utilisation | Évite les sessions « orphelines » (connecté sur une machine qui n'existe plus). |
 | `write` envoie le message à **toutes** les sessions du destinataire sur la machine visée | Cohérent avec « un utilisateur peut se connecter plusieurs fois ». |
 | `passwd` modifie l'unique fichier `password` du compte | Le changement vaut donc « sur l'ensemble du réseau », comme demandé. |
 | Codes de retour : 0 = succès, 1 = refus, 2 = mauvais arguments | Convention Unix. |
-| Une fin de session par `exit`, Ctrl-D, Ctrl-C, fermeture du terminal ou `kill` nettoie les sessions | Grâce aux `trap` (voir §3). Après `kill -9`, c'est `prune_sessions` qui s'en charge. |
+| Une fin de session par `exit`, Ctrl-D, fermeture du terminal ou SIGTERM nettoie les sessions ; Ctrl-C annule seulement la saisie | Grâce aux `trap` (voir §3). Après `kill -9`, c'est `prune_sessions` qui s'en charge. |
 
 ---
 
@@ -258,7 +258,7 @@ Shell_client-server_Project/
 |---|---|---|---|
 | `rvsh` | 70 | Point d'entrée : lit `-connect`, `-admin`, `--help`, authentifie, lance la session. | `main`, `run_connect`, `run_admin`, `authenticate`, `print_usage` |
 | `lib/storage.sh` | 100 | Tout ce qui touche au disque. | `with_lock`, `prepare_storage`, `read_password`, `new_password_hash`, `password_matches`, `load_hash`, `write_hash`, `bootstrap_locked`, `can_access`, `prune_sessions`, `has_session`, `valid_name`, `fail` |
-| `lib/session.sh` | 120 | Vie d'une session : pile, prompt, messages, nettoyage. | `run_session`, `push_session_locked`, `pop_session_locked`, `replace_user_locked`, `start_notifier`, `drain_messages_locked`, `deliver_offline`, `show_sessions_locked`, `cleanup` |
+| `lib/session.sh` | 120 | Vie d'une session : pile, prompt, messages, nettoyage. | `run_session`, `push_session_locked`, `pop_session_locked`, `authenticated_session_locked`, `start_notifier`, `drain_messages_locked`, `deliver_offline`, `show_sessions_locked`, `cleanup` |
 | `lib/commands.sh` | 230 | Une fonction par commande virtuelle + l'aiguillage. | `dispatch_command`, `command_host`, `command_user`, `command_su`, `command_passwd`, `host_locked`, `user_locked`, `write_message_locked`, `wall_locked`, `finger_locked`, `afinger_locked`, `require_admin` |
 
 **Qui appelle qui :**
@@ -298,7 +298,7 @@ rvsh: main
   scripts shell).
 - **`tests/cli.sh`** : 11 vérifications des arguments (`--help`, mode inconnu, arguments
   manquants ou en trop) sur le code de retour et le message.
-- **`tests/integration.py`** : 7 scénarios qui ouvrent de vrais pseudo-terminaux, tapent
+- **`tests/integration.py`** : 13 scénarios qui ouvrent de vrais pseudo-terminaux, tapent
   des commandes et vérifient les sorties. Chaque test a une petite description (docstring)
   en tête.
 - **`tests/Dockerfile`** : permet de lancer les tests sans WSL (macOS par exemple).
@@ -353,6 +353,8 @@ l'exécution d'un bout à l'autre.
 |---|---|
 | `IFS= read -r ligne` | Lit une ligne entière, sans retirer les espaces (`IFS=`) ni interpréter les `\` (`-r`). |
 | `read -s` | Saisie masquée (mots de passe). |
+| `read -e -r -p invite ligne` | Readline édite la ligne ; les flèches rappellent les commandes. |
+| `history -s "$ligne"`, `history`, `history -c` | Ajoute une commande en mémoire, affiche la liste, vide cette liste. Aucun fichier n’est écrit. |
 | `IFS=$'\t' read -r a b c d < fichier` | Découpe la 1re ligne du fichier selon les tabulations. |
 | `read -r cmd reste <<< "$ligne"` | `<<<` (here-string) : donne une chaîne à `read`. 1er mot dans `cmd`, **tout le reste** dans `reste`. |
 | `read -r -a mots` | Découpe en tableau. |
@@ -375,7 +377,7 @@ l'exécution d'un bout à l'autre.
 | `kill -0 PID` | N'envoie rien : teste seulement si le processus existe. |
 | `kill PID` / `wait PID` | Envoie SIGTERM / attend la fin. |
 | `trap cleanup EXIT` | Exécute `cleanup` quand le script se termine, quelle qu'en soit la raison. |
-| `trap 'exit 130' INT` | Sur Ctrl-C : quitter avec le code 130 (128 + n° du signal 2), ce qui déclenche le trap EXIT. |
+| `trap 'printf "\n"; return 130' INT` | Dans une fonction de lecture : Ctrl-C quitte cette fonction avec le code 130. La boucle affiche ensuite un nouveau prompt. |
 | `trap - EXIT` | Retire un piège. |
 | `[[ -t 0 ]]` | L'entrée standard est-elle un vrai terminal ? (sinon on n'affiche pas le prompt) |
 | `flock -x -w 10 9` / `flock -n 9` / `flock -u 9` | Verrou exclusif (attendre 10 s au maximum) / sans attendre / libérer. |
@@ -486,11 +488,11 @@ chmod +x rvsh tests/cli.sh      # au cas où les droits d'exécution auraient é
 
 ```bash
 make check     # syntaxe Bash de tous les scripts (bash -n)
-make test      # check + 11 vérifications CLI + 7 scénarios d'intégration (~10 s)
+make test      # check + 11 vérifications CLI + 13 scénarios d'intégration (~10 s)
 make lint      # ShellCheck (après installation)
 ```
 
-Résultat attendu : `11 vérifications réussies.` puis `Ran 7 tests ... OK`.
+Résultat attendu : `11 vérifications réussies.` puis `Ran 13 tests ... OK`.
 Les tests utilisent un dossier temporaire : ils ne touchent **pas** à `data/`.
 
 ### 4.3 Repartir d'un réseau vierge
@@ -636,18 +638,21 @@ cat data/sessions/*               # qui est connecté où, depuis quand, quel PI
 5. Le notificateur interroge les boîtes toutes les 0,2 s : c'est du « polling », simple
    mais pas très économe.
 
-### 5.2 Améliorations possibles (pour montrer votre contribution)
+### 5.2 Améliorations annoncées dans le rapport intermédiaire
 
-| Idée | Difficulté | Où intervenir |
+| Amélioration | État | Où la lire |
 |---|---|---|
-| `su` qui **empile** au lieu de remplacer (`exit` revient à l'utilisateur précédent, comme sous Linux) | Facile | `command_su` → `push_session_locked`, en vérifiant le droit sur la machine |
-| `finger` plus riche : connecté ou non, sur quelles machines, depuis quand, dernière connexion | Facile | `finger_locked` + parcours de `sessions/` |
-| `who` et `rusers` avec un en-tête et des colonnes alignées (`printf '%-12s'`) | Facile | `show_sessions_locked` |
-| Ctrl-C annule la ligne en cours au lieu de quitter rvsh | Moyen | `trap` INT dans `run_session` |
-| Accepter `wall –n` avec un tiret long (copié depuis le PDF) | Facile | `dispatch_command`, branche `wall` |
-| Historique des commandes et flèches (`read -e`) | Facile | `run_session` |
-| Journal des connexions (`last`) | Moyen | nouveau fichier `data/log` + commande |
-| Commande `help` détaillée par commande (`help write`) | Facile | `print_commands` |
+| `su` empile ; `exit` retrouve l’identité précédente | Réalisé | `command_su` réutilise `authenticated_session_locked`, puis `push_session_locked` |
+| `finger` indique les machines connectées sans doublons, ou l’absence de connexion | Réalisé | `finger_locked`, parcours des sessions et `sort -u` |
+| En-tête et colonnes alignées pour `who` et `rusers` | Réalisé | `show_sessions_locked`, même format `printf` pour l’en-tête et les lignes |
+| Ctrl-C annule la ligne ou une saisie masquée sans fermer la session | Réalisé | `read_command_line`, `read_password_input`, code de retour 130 |
+| `wall –n` avec le tiret long du sujet | Réalisé | `dispatch_command`, branche `wall` |
+| Historique, flèches haut/bas et commande `history` | Réalisé | `read -e`, `history -s`, `history -c` dans `run_session` |
+
+Le journal des connexions (`last`) et une aide détaillée par commande ne sont pas
+implémentés. Ils ne faisaient pas partie des améliorations annoncées.
+Le [guide de lecture](docs/GUIDE-LECTURE.md) explique les nouveaux passages et
+propose un exercice pour vérifier chaque comportement au terminal.
 
 ### 5.3 Questions que le jury risque de poser
 

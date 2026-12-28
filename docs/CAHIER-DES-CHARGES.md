@@ -62,7 +62,7 @@ Ces points précisent le sujet ; ils ne sont pas des exigences supplémentaires 
 - `wall -n` diffuse à chaque session connectée et conserve un message par compte
   entièrement hors ligne, consommé à sa première reconnexion.
 - Suppression de compte/machine et retrait d'un droit refusés s'ils sont utilisés.
-- `su` remplace l'utilisateur de la connexion courante. Un utilisateur ordinaire
+- `su` empile une connexion sur la même machine ; `exit` retrouve l'utilisateur précédent. Un utilisateur ordinaire
   ouvre le mode administrateur par `rvsh -admin`, pas par `su root`.
 - Notifications vérifiées toutes les 0,2 seconde, en arrière-plan.
 

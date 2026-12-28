@@ -97,14 +97,22 @@ create_directories() {
 # read_password INVITE : lit un mot de passe sans l'afficher, dans RVSH_PASSWORD.
 # L'invite est écrite sur stderr pour ne pas polluer la sortie standard.
 # -----------------------------------------------------------------------------
+# Isole le read masqué : Ctrl-C quitte cette fonction avec le code 130.
+# Le programme appelant peut alors refuser la saisie et revenir au prompt.
+read_password_input() {
+    trap 'printf "\n"; return 130' INT
+    IFS= read -r -s RVSH_PASSWORD
+}
+
 read_password() {
     local label=$1                                  # Texte de l'invite (ex : 'Mot de passe : ').
     RVSH_PASSWORD=''                                # Variable globale qui recevra la saisie.
     printf '%s' "$label" >&2                        # Affiche l'invite, sans retour à la ligne.
-    IFS= read -r -s RVSH_PASSWORD                   # IFS= garde les espaces ; -r garde les \ ; -s masque la saisie.
+    read_password_input                            # IFS= garde les espaces ; -r garde les \ ; -s masque la saisie.
     local status=$?                                 # 0 si une ligne a été lue, autre chose si fin de fichier (Ctrl-D).
+    trap 'RVSH_INTERRUPTED=1; printf "\n"' INT       # Retrouve le traitement habituel pendant les commandes.
     printf '\n' >&2                                 # Retour à la ligne (la touche Entrée n'a pas été affichée avec -s).
-    [[ $status -eq 0 ]] || { fail 'saisie interrompue.'; return 1; }
+    [[ $status -eq 0 ]] || { unset RVSH_PASSWORD; fail 'saisie interrompue.'; return 1; }
     [[ -n $RVSH_PASSWORD ]] || { fail 'mot de passe vide refusé.'; return 1; }
 }
 

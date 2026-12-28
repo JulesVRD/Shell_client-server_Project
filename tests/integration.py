@@ -12,14 +12,17 @@
 # Lancement : python3 tests/integration.py  (ou make test)
 # =============================================================================
 import errno                      # Codes d'erreur système (ici EIO = terminal fermé).
+import fcntl                      # Associe le pseudo-terminal à la session du processus testé.
 import os                         # Lecture/écriture bas niveau sur les descripteurs.
 from pathlib import Path          # Manipulation de chemins de fichiers.
 import pty                        # Création de pseudo-terminaux.
+import re                         # Vérification des tableaux sans dépendre de leur espacement.
 import select                     # Attendre que des données soient disponibles à la lecture.
 import signal                     # Signaux (SIGKILL...).
 import stat                       # Lecture des permissions (0o700, 0o600).
 import subprocess                 # Lancement de ./rvsh comme processus fils.
 import tempfile                   # Dossiers temporaires.
+import termios                    # TIOCSCTTY : terminal de contrôle, nécessaire pour tester Ctrl-C.
 import time                       # Délais et horloge.
 import unittest                   # Framework de tests standard de Python.
 
@@ -35,9 +38,14 @@ class Terminal:
 
     def __init__(self, env, *args):
         self.master, slave = pty.openpty()           # master = notre côté (clavier/écran) ; slave = côté vu par rvsh.
+
+        def own_terminal():
+            os.setsid()                             # Nouvelle session, séparée du processus de test.
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)    # Le clavier peut envoyer un vrai SIGINT avec Ctrl-C.
+
         self.process = subprocess.Popen(              # Lance ./rvsh avec les arguments donnés (-admin, -connect...).
             [str(ROOT / 'rvsh'), *args], stdin=slave, stdout=slave,
-            stderr=slave, env=env, cwd='/', start_new_session=True,   # Nouvelle session : comme un vrai terminal séparé.
+            stderr=slave, env=env, cwd='/', preexec_fn=own_terminal,
         )
         os.close(slave)                               # Seul rvsh garde le côté slave ouvert.
         self.buffer = ''                              # Texte affiché par rvsh, pas encore consommé par expect.
@@ -67,6 +75,10 @@ class Terminal:
     def send(self, text):
         """Tape une ligne au clavier (texte + Entrée)."""
         os.write(self.master, (text + '\n').encode())
+
+    def keys(self, text):
+        """Tape des touches sans ajouter Entrée (flèches, Ctrl-C, Ctrl-D...)."""
+        os.write(self.master, text.encode())
 
     def password(self, prompt, password):
         """Attend une invite de mot de passe puis le tape."""
@@ -98,7 +110,7 @@ class NetworkTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='rvsh-tests-')    # Dossier jetable.
         self.data = Path(self.temp.name) / 'data'                         # Données du réseau de test.
-        self.env = dict(os.environ, RVSH_DATA_DIR=str(self.data))         # rvsh utilisera ce dossier.
+        self.env = dict(os.environ, RVSH_DATA_DIR=str(self.data), TERM='dumb', INPUTRC='/dev/null')
         self.terminals = []                                               # Terminaux à fermer à la fin.
 
     def tearDown(self):
@@ -175,18 +187,19 @@ class NetworkTests(unittest.TestCase):
         user.command('rconnect machineC', 'alice@machineC > ')
         listing = user.command('rusers', 'alice@machineC > ')
         for host in ('machineA', 'machineB', 'machineC'):
-            self.assertIn(f'alice\t{host}\t', listing)                    # Les 3 connexions restent actives.
+            self.assertRegex(listing, rf'(?m)^alice +{host} +\d{{4}}-')   # Les 3 connexions restent actives.
         user.command('exit', 'alice@machineB > ')                         # exit : retour sur B...
         user.command('exit', 'alice@machineA > ')                         # ...puis sur A.
         user.send('su bob')
         user.password('Mot de passe : ', USER_PASSWORD)
         user.expect('bob@machineA > ')                                    # Même machine, autre utilisateur.
-        self.assertIn('bob\tmachineA\t', user.command('who', 'bob@machineA > '))
+        self.assertRegex(user.command('who', 'bob@machineA > '), r'(?m)^bob +machineA +\d{4}-')
         user.send('passwd')
         user.password('Mot de passe actuel : ', USER_PASSWORD)
         user.password('Nouveau mot de passe : ', NEW_PASSWORD)
         user.password('Confirmation : ', NEW_PASSWORD)
         user.expect('bob@machineA > ')
+        user.command('exit', 'alice@machineA > ')                         # su a conservé la connexion d'alice.
         user.send('exit')
         self.assertEqual(user.process.wait(timeout=5), 0)
         self.connect('bob', password=NEW_PASSWORD)                        # Le nouveau mot de passe fonctionne...
@@ -211,7 +224,7 @@ class NetworkTests(unittest.TestCase):
         one = self.connect()
         two = self.connect()                                              # Deuxième terminal, même compte, même machine.
         listing = admin.command('rusers')
-        self.assertEqual(listing.count('alice\tmachineA\t'), 2)           # Deux sessions distinctes.
+        self.assertEqual(len(re.findall(r'(?m)^alice +machineA +\d{4}-', listing)), 2)
         admin.command('write alice@machineA Bonjour avec plusieurs mots')
         for term in (one, two):
             term.expect('root@hostroot : Bonjour avec plusieurs mots')    # Reçu dans les deux, sans rien taper.
@@ -234,7 +247,7 @@ class NetworkTests(unittest.TestCase):
         one.process.terminate()                                           # SIGTERM sur un des terminaux d'alice.
         self.assertEqual(one.process.wait(timeout=5), 143)                # 143 = 128 + 15 (trap 'exit 143' TERM).
         listing = admin.command('rusers')
-        self.assertEqual(listing.count('alice\tmachineA\t'), 1)           # Sa session a bien été nettoyée.
+        self.assertEqual(len(re.findall(r'(?m)^alice +machineA +\d{4}-', listing)), 1)
 
     def test_refus_droits_noms_et_suppression_en_cours(self):
         """Refus sans droit, suppressions interdites, noms invalides, tentatives d'injection."""
@@ -297,8 +310,146 @@ class NetworkTests(unittest.TestCase):
         user = self.connect()
         user.process.kill()                                               # SIGKILL : rvsh ne peut pas nettoyer lui-même.
         user.process.wait(timeout=5)
-        self.assertNotIn('alice\tmachineA\t', admin.command('rusers'))    # prune_sessions l'a retirée.
+        self.assertNotRegex(admin.command('rusers'), r'(?m)^alice +machineA +\d{4}-')
         self.assertEqual(len(list((self.data / 'sessions').iterdir())), 2)   # Il ne reste que les 2 admins.
+
+    def test_su_empilement_refus_et_retour_administrateur(self):
+        """Deux su successifs se dépilent ; un refus ne change rien aux connexions."""
+        admin = self.admin()
+        admin.command('host add machineA')
+        self.add_user(admin, 'alice', ('machineA', 'hostroot'))
+        self.add_user(admin, 'bob', ('machineA', 'hostroot'))
+        self.add_user(admin, 'sansAcces', ())
+        user = self.connect()
+        user.send('su bob')
+        user.password('Mot de passe : ', 'incorrect-test')
+        self.assertIn('authentification refusée', user.expect('alice@machineA > '))
+        user.send('su sansAcces')
+        user.password('Mot de passe : ', USER_PASSWORD)
+        self.assertIn('droit d’accès invalide', user.expect('alice@machineA > '))
+        self.assertEqual(len(list((self.data / 'sessions').iterdir())), 2)
+        self.assertIn('utiliser rvsh -admin', user.command('su root', 'alice@machineA > '))
+
+        admin.send('su alice')
+        admin.password('Mot de passe : ', USER_PASSWORD)
+        admin.expect('alice@hostroot > ')
+        self.assertIn('réservée', admin.command('host add interdit', 'alice@hostroot > '))
+        admin.send('su bob')
+        admin.password('Mot de passe : ', USER_PASSWORD)
+        admin.expect('bob@hostroot > ')
+        admin.command('rconnect machineA', 'bob@machineA > ')
+        admin.command('exit', 'bob@hostroot > ')
+        admin.command('exit', 'alice@hostroot > ')
+        admin.command('exit')                            # Retrouve root et ses droits.
+        admin.command('host add autorise')
+        self.assertTrue((self.data / 'hosts/autorise').is_dir())
+        self.assertFalse((self.data / 'hosts/interdit').exists())
+        self.assertEqual(len(list((self.data / 'sessions').iterdir())), 2)
+
+    def test_tableaux_et_finger_connexions_actives(self):
+        """En-tête aligné, filtrage de who, finger sans doublons et nettoyage des morts."""
+        admin = self.admin()
+        for host in ('machineA', 'machineB'):
+            admin.command(f'host add {host}')
+        self.add_user(admin, 'alice', ('machineA', 'machineB'))
+        one = self.connect()
+        two = self.connect()
+        other = self.connect(host='machineB')
+        listing = one.command('who', 'alice@machineA > ')
+        self.assertRegex(listing, r'UTILISATEUR +MACHINE +CONNEXION')
+        self.assertNotRegex(listing, r'(?m)^alice +machineB ')
+        rows = [line for line in listing.splitlines() if re.match(r'^alice +machineA ', line)]
+        self.assertEqual(len(rows), 2)
+        header = next(line for line in listing.splitlines() if line.startswith('UTILISATEUR'))
+        for line in rows:
+            self.assertEqual(line.index('machineA'), header.index('MACHINE'))
+        listing = admin.command('rusers')
+        self.assertRegex(listing, r'(?m)^alice +machineB +\d{4}-')
+        info = admin.command('finger alice')
+        self.assertIn('Machines connectées :', info)
+        self.assertEqual(info.splitlines().count('machineA'), 1)
+        self.assertEqual(info.splitlines().count('machineB'), 1)
+        other.process.kill()
+        other.process.wait(timeout=5)
+        self.assertNotIn('\nmachineB\n', admin.command('finger alice'))
+        for terminal in (one, two):
+            terminal.send('exit')
+            self.assertEqual(terminal.process.wait(timeout=5), 0)
+        self.assertIn('Aucune connexion active.', admin.command('finger alice'))
+
+    def test_ctrl_c_annule_saisie_et_mot_de_passe_sans_quitter(self):
+        """Ctrl-C au prompt ou pendant su conserve la connexion ; Ctrl-D la ferme."""
+        admin = self.admin()
+        for host in ('machineA', 'machineB'):
+            admin.command(f'host add {host}')
+        self.add_user(admin, 'alice', ('machineA', 'machineB'))
+        self.add_user(admin, 'bob')
+        user = self.connect()
+        user.keys('rconnect machineB')                   # Ligne volontairement sans Entrée.
+        user.expect('rconnect machineB')
+        user.keys('\x03')                               # Vraie touche Ctrl-C, envoyée au terminal de contrôle.
+        user.expect('alice@machineA > ')
+        self.assertIsNone(user.process.poll())
+        self.assertNotRegex(admin.command('rusers'), r'(?m)^alice +machineB ')
+        user.keys('\x03')                               # Ctrl-C sur une ligne vide fonctionne aussi.
+        user.expect('alice@machineA > ')
+        user.send('su bob')
+        user.expect('Mot de passe : ')
+        time.sleep(.03)                                 # Laisse read -s configurer la saisie masquée.
+        user.keys('\x03')
+        user.expect('alice@machineA > ')
+        self.assertIsNone(user.process.poll())
+        self.assertIn('machineA', user.command('rhost', 'alice@machineA > '))
+        user.keys('\x04')                               # Ctrl-D sur une ligne vide reste une sortie normale.
+        self.assertEqual(user.process.wait(timeout=5), 0)
+        self.assertEqual(len(list((self.data / 'sessions').iterdir())), 1)
+
+    def test_historique_fleches_et_absence_de_mots_de_passe(self):
+        """Les flèches rappellent les commandes ; l'historique reste privé au terminal."""
+        admin = self.admin()
+        admin.command('host add machineHistorique')
+        admin.command('rhost')
+        admin.keys('\x1b[A\n')                           # Flèche haut puis Entrée : rejoue rhost.
+        self.assertIn('machineHistorique', admin.expect('root@hostroot > '))
+        admin.keys('\x1b[A\x1b[Brhost\n')                # Haut puis bas : retrouve une ligne vide.
+        self.assertIn('machineHistorique', admin.expect('root@hostroot > '))
+        self.add_user(admin, 'alice', ())
+        history = admin.command('history')
+        self.assertIn('host add machineHistorique', history)
+        self.assertIn('user add alice', history)
+        self.assertNotIn(ADMIN_PASSWORD, history)
+        self.assertNotIn(USER_PASSWORD, history)
+        second = self.admin(initial=False)
+        self.assertNotIn('machineHistorique', second.command('history'))
+        self.assertNotIn('machineHistorique', admin.command('history argument'))
+
+    def test_wall_tiret_long_et_message_differe_unique(self):
+        """Le tiret du sujet est reconnu comme -n ; les messages restent intacts."""
+        admin = self.admin()
+        admin.command('host add machineA')
+        self.add_user(admin, 'alice')
+        self.add_user(admin, 'bob')
+        alice = self.connect()
+        self.assertIn('usage', admin.command('wall –n'))
+        admin.command('wall –n Réunion demain – bâtiment A')
+        alice.expect('[wall] : Réunion demain – bâtiment A')
+        bob = self.connect('bob')
+        self.assertIn('[wall -n] : Réunion demain – bâtiment A', bob.login_output)
+        bob.send('exit')
+        self.assertEqual(bob.process.wait(timeout=5), 0)
+        self.assertNotIn('[wall -n]', self.connect('bob').login_output)
+        admin.command('wall Message normal –n au milieu')
+        alice.expect('[wall] : Message normal –n au milieu')
+
+    def test_entree_par_tube_et_fin_de_fichier(self):
+        """Un fichier de commandes fonctionne sans Readline et EOF nettoie les sessions."""
+        commands = f'{ADMIN_PASSWORD}\n{ADMIN_PASSWORD}\nrhost\nhistory\n'
+        result = subprocess.run([str(ROOT / 'rvsh'), '-admin'], input=commands,
+                                text=True, capture_output=True, env=self.env, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('hostroot', result.stdout)
+        self.assertNotIn('root@hostroot > ', result.stdout)
+        self.assertEqual(list((self.data / 'sessions').iterdir()), [])
 
     def test_dossier_existant_etranger_refuse_sans_modification(self):
         """RVSH_DATA_DIR pointe vers un dossier contenant autre chose : rvsh refuse et n'y touche pas."""

@@ -464,6 +464,29 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.data.stat().st_mode), original_mode)   # Droits intacts.
         self.assertFalse((self.data / '.rvsh-data').exists())            # Pas de marqueur ajouté.
 
+    def test_fichiers_caches_et_lien_casse_refuses(self):
+        """Le contrôle par boucle protège aussi les fichiers cachés et liens cassés."""
+        for index, name in enumerate(('.cache', '..ancien', 'lien-casse')):
+            with self.subTest(name=name):
+                folder = Path(self.temp.name) / f'etranger-{index}'
+                folder.mkdir(mode=0o755)
+                entry = folder / name
+                if name == 'lien-casse':
+                    entry.symlink_to(folder / 'cible-absente')
+                else:
+                    entry.write_text('document existant')
+                env = dict(self.env, RVSH_DATA_DIR=str(folder))
+                result = subprocess.run([str(ROOT / 'rvsh'), '-admin'], input='',
+                                        text=True, capture_output=True, env=env, timeout=8)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('fichiers étrangers', result.stderr)
+                self.assertFalse((folder / '.rvsh-data').exists())
+                self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o755)
+                if name == 'lien-casse':
+                    self.assertTrue(entry.is_symlink())
+                else:
+                    self.assertEqual(entry.read_text(), 'document existant')
+
     def test_initialisation_incomplete_et_mode_sans_reseau(self):
         """-connect avant toute initialisation ; confirmation différente : rien n'est créé."""
         term = self.terminal('-connect', 'machineA', 'alice')

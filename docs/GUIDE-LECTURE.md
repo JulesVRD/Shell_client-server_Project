@@ -30,7 +30,7 @@ le programme Bash demandé par le sujet.
 5. [tests/integration.py](../tests/integration.py) : les scénarios qui contrôlent le résultat.
 
 Les commentaires du code expliquent les instructions. Le document
-[Explications complémentaires](../Explication_Complementaires.md) développe les
+[Explications complémentaires](EXPLICATIONS.md) développe les
 choix et les exemples. Ce guide insiste sur les changements depuis l'intermédiaire.
 
 ## Les expressions Bash à savoir expliquer

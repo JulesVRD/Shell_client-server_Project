@@ -1,7 +1,7 @@
 # Validation du réseau virtuel
 
 Ce document conserve les résultats historiques. La validation des améliorations
-du rapport intermédiaire se trouve dans [VALIDATION-AMELIORATIONS.md](VALIDATION-AMELIORATIONS.md).
+du rapport intermédiaire se trouve dans [VALIDATION-AMELIORATIONS.md](../VALIDATION-AMELIORATIONS.md).
 
 Ce document décrit la validation de l'implémentation `rvsh` au commit `5024581`.
 Les changements documentaires suivants ne modifient pas le code exécuté.

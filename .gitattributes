@@ -1,0 +1,7 @@
+# Les documents sont consultables sur GitHub, sans diff textuel du format binaire.
+*.pdf binary
+*.docx binary
+
+# Les scripts doivent garder des fins de ligne Linux.
+rvsh text eol=lf
+*.sh text eol=lf

@@ -16,7 +16,7 @@ make lint
 git diff --check
 docker build -t lo14-ameliorations-tests:local -f tests/Dockerfile .
 docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev \
-  -v /Users/selyan/Documents/Codex/2026-12-01/j-a/work/lo14-ameliorations:/project:ro \
+  -v "$PWD:/project:ro" \
   -w /project lo14-ameliorations-tests:local make test
 ```
 
@@ -34,6 +34,7 @@ test_connexions_imbriquees_su_et_mot_de_passe_global ... ok
 test_ctrl_c_annule_saisie_et_mot_de_passe_sans_quitter ... ok
 test_dossier_existant_etranger_refuse_sans_modification ... ok
 test_entree_par_tube_et_fin_de_fichier ... ok
+test_fichiers_caches_et_lien_casse_refuses ... ok
 test_historique_fleches_et_absence_de_mots_de_passe ... ok
 test_initialisation_authentification_et_permissions ... ok
 test_initialisation_incomplete_et_mode_sans_reseau ... ok
@@ -44,12 +45,14 @@ test_su_empilement_refus_et_retour_administrateur ... ok
 test_tableaux_et_finger_connexions_actives ... ok
 test_wall_tiret_long_et_message_differe_unique ... ok
 
-Ran 13 tests in 10.275s
+Ran 14 tests in 11.462s
 
 OK
 ```
 
 ## Portée de la vérification
+
+Les fichiers cachés et liens cassés sont également vérifiés lors du refus d’un dossier étranger.
 
 Les terminaux de test possèdent maintenant un terminal de contrôle : les octets
 Ctrl-C et Ctrl-D passent réellement par le terminal, plutôt qu'une simple
@@ -71,4 +74,16 @@ le conteneur. Le code hôte est monté en lecture seule et le conteneur de test
 n'a pas de réseau. La répétition personnelle du binôme n'a pas été effectuée.
 
 Les limites sur le PID, le stockage partagé et l'affichage des notifications
-restent celles de la version initiale. Le rapport final n'a pas été généré.
+restent celles de la version initiale. Une proposition de rapport final est disponible dans `rapports/`, à relire avant remise.
+
+## Présentation du code
+
+Les gardes compactes ont été développées en blocs `if`, `then`, `return` et `fi`.
+Les boucles qui tenaient sur une ligne sont également développées. Les commentaires
+expliquent les étapes. Cette réécriture conserve les algorithmes et les fonctions.
+Le contrôle d'un dossier existant utilise désormais une boucle sur les noms
+ordinaires et cachés, avec un test spécifique pour les liens cassés.
+
+Le rapport intermédiaire PDF a été comparé au fichier indiqué comme rendu par
+Selyan : les empreintes SHA-256 sont identiques. Les liens locaux des documents
+et la syntaxe des exemples Bash ont aussi été contrôlés.

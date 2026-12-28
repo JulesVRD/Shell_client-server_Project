@@ -254,12 +254,12 @@ Shell_client-server_Project/
 
 ### Les fichiers de code
 
-| Fichier | Lignes de code (environ) | Rôle | Fonctions principales |
+| Fichier | Lignes du fichier, commentaires compris | Rôle | Fonctions principales |
 |---|---|---|---|
-| `rvsh` | 70 | Point d'entrée : lit `-connect`, `-admin`, `--help`, authentifie, lance la session. | `main`, `run_connect`, `run_admin`, `authenticate`, `print_usage` |
-| `lib/storage.sh` | 100 | Tout ce qui touche au disque. | `with_lock`, `prepare_storage`, `read_password`, `new_password_hash`, `password_matches`, `load_hash`, `write_hash`, `bootstrap_locked`, `can_access`, `prune_sessions`, `has_session`, `valid_name`, `fail` |
-| `lib/session.sh` | 120 | Vie d'une session : pile, prompt, messages, nettoyage. | `run_session`, `push_session_locked`, `pop_session_locked`, `authenticated_session_locked`, `start_notifier`, `drain_messages_locked`, `deliver_offline`, `show_sessions_locked`, `cleanup` |
-| `lib/commands.sh` | 230 | Une fonction par commande virtuelle + l'aiguillage. | `dispatch_command`, `command_host`, `command_user`, `command_su`, `command_passwd`, `host_locked`, `user_locked`, `write_message_locked`, `wall_locked`, `finger_locked`, `afinger_locked`, `require_admin` |
+| `rvsh` | 234 | Point d'entrée : lit `-connect`, `-admin`, `--help`, authentifie, lance la session. | `main`, `run_connect`, `run_admin`, `authenticate`, `print_usage` |
+| `lib/storage.sh` | 335 | Tout ce qui touche au disque. | `with_lock`, `prepare_storage`, `read_password`, `new_password_hash`, `password_matches`, `load_hash`, `write_hash`, `bootstrap_locked`, `can_access`, `prune_sessions`, `has_session`, `valid_name`, `fail` |
+| `lib/session.sh` | 292 | Vie d'une session : pile, prompt, messages, nettoyage. | `run_session`, `push_session_locked`, `pop_session_locked`, `authenticated_session_locked`, `start_notifier`, `drain_messages_locked`, `deliver_offline`, `show_sessions_locked`, `cleanup` |
+| `lib/commands.sh` | 563 | Une fonction par commande virtuelle + l'aiguillage. | `dispatch_command`, `command_host`, `command_user`, `command_su`, `command_passwd`, `host_locked`, `user_locked`, `write_message_locked`, `wall_locked`, `finger_locked`, `afinger_locked`, `require_admin` |
 
 **Qui appelle qui :**
 
@@ -298,7 +298,7 @@ rvsh: main
   scripts shell).
 - **`tests/cli.sh`** : 11 vérifications des arguments (`--help`, mode inconnu, arguments
   manquants ou en trop) sur le code de retour et le message.
-- **`tests/integration.py`** : 13 scénarios qui ouvrent de vrais pseudo-terminaux, tapent
+- **`tests/integration.py`** : 14 scénarios qui ouvrent de vrais pseudo-terminaux, tapent
   des commandes et vérifient les sorties. Chaque test a une petite description (docstring)
   en tête.
 - **`tests/Dockerfile`** : permet de lancer les tests sans WSL (macOS par exemple).
@@ -488,11 +488,11 @@ chmod +x rvsh tests/cli.sh      # au cas où les droits d'exécution auraient é
 
 ```bash
 make check     # syntaxe Bash de tous les scripts (bash -n)
-make test      # check + 11 vérifications CLI + 13 scénarios d'intégration (~10 s)
+make test      # check + 11 vérifications CLI + 14 scénarios d'intégration (~10 s)
 make lint      # ShellCheck (après installation)
 ```
 
-Résultat attendu : `11 vérifications réussies.` puis `Ran 13 tests ... OK`.
+Résultat attendu : `11 vérifications réussies.` puis `Ran 14 tests ... OK`.
 Les tests utilisent un dossier temporaire : ils ne touchent **pas** à `data/`.
 
 ### 4.3 Repartir d'un réseau vierge
@@ -651,7 +651,7 @@ cat data/sessions/*               # qui est connecté où, depuis quand, quel PI
 
 Le journal des connexions (`last`) et une aide détaillée par commande ne sont pas
 implémentés. Ils ne faisaient pas partie des améliorations annoncées.
-Le [guide de lecture](docs/GUIDE-LECTURE.md) explique les nouveaux passages et
+Le [guide de lecture](GUIDE-LECTURE.md) explique les nouveaux passages et
 propose un exercice pour vérifier chaque comportement au terminal.
 
 ### 5.3 Questions que le jury risque de poser
